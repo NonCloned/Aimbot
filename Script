@@ -1203,7 +1203,7 @@ local function updateESP(player)
     local highlight = Instance.new("Highlight")
     highlight.Name = "PlayerHighlight"
     highlight.Adornee = character
-    highlight.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or RedColor
+    highlight.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or (player.Team and LocalPlayer.Team and player.Team.Name ~= "Neutral" and LocalPlayer.Team.Name ~= "Neutral" and player.Team == LocalPlayer.Team and Color3.fromRGB(255, 255, 0) or RedColor)
     highlight.OutlineColor = Color3.new(0, 0, 0)
     highlight.FillTransparency = 0.55
     highlight.OutlineTransparency = 0
@@ -1299,7 +1299,7 @@ refreshWhitelistESP = function()
         if player and player.Character then
             for _, object in ipairs(objects) do
                 if object and object:IsA("Highlight") then
-                    object.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or RedColor
+                    object.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or (player.Team and LocalPlayer.Team and player.Team.Name ~= "Neutral" and LocalPlayer.Team.Name ~= "Neutral" and player.Team == LocalPlayer.Team and Color3.fromRGB(255, 255, 0) or RedColor)
                 end
             end
         end
