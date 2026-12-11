@@ -1,0 +1,1502 @@
+--[[
+    Aimbot v3.0
+    Made by: qqartix
+]]
+
+local Version = "3.0"
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+
+local LocalPlayer = Players.LocalPlayer
+local CoreGui = game:GetService("CoreGui")
+
+local ConfigFileName = "aimbot_config.json"
+local RedColor = Color3.fromRGB(255, 75, 75)
+local GreenColor = Color3.fromRGB(75, 225, 125)
+local TextColor = Color3.fromRGB(235, 238, 245)
+local MutedColor = Color3.fromRGB(150, 158, 174)
+local PanelColor = Color3.fromRGB(25, 28, 36)
+local RowColor = Color3.fromRGB(34, 38, 48)
+local AccentColor = Color3.fromRGB(105, 145, 255)
+
+local defaults = {
+    AimEnabled = false,
+    AimKey = "V",
+    WhitelistKey = "X",
+    ClearWhitelistKey = "Z",
+    MenuKey = "RightShift",
+    UnloadKey = "Delete",
+    AimRadius = 150,
+    Smoothness = 0.5,
+    VerticalOffset = 3.5,
+    TeamCheck = true,
+    WallCheck = true,
+    SkipForceField = true,
+    DrawFOV = true,
+    ESPEnabled = true,
+    ShowNames = true,
+    ShowMobileAimButton = true,
+    GUIWidth = 390,
+    GUIHeight = 350,
+    TargetPart = "Head",
+    IgnoredTeams = ""
+}
+
+local Settings = {}
+for key, value in pairs(defaults) do
+    Settings[key] = value
+end
+
+local WhitelistedPlayers = {}
+local Connections = {}
+local ESPObjects = {}
+local CapturingKey = nil
+local MenuOpen = false
+local Unloaded = false
+local ActivePage = "Home"
+local KeybindButtons = {}
+local OptionButtons = {}
+local MobileAimButton
+local MobileMenuButton
+local MobileAimVisibleButton
+local PlayerSearchBox
+local PlayerRows = {}
+local refreshPlayerList
+local refreshWhitelistESP
+local unload
+local notify = function() end
+local refreshESP
+
+local function addConnection(connection)
+    table.insert(Connections, connection)
+    return connection
+end
+
+local function sendNotification(message, duration)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "Aimbot v" .. Version .. " by qqartix",
+            Text = message,
+            Duration = duration or 4
+        })
+    end)
+end
+
+notify = sendNotification
+
+local function keyCodeFromName(name)
+    local success, keyCode = pcall(function()
+        return Enum.KeyCode[name]
+    end)
+    if success then
+        return keyCode
+    end
+    return nil
+end
+
+local function saveConfig()
+    if type(writefile) ~= "function" then
+        return false
+    end
+
+    local whitelistData = {}
+    for userId, enabled in pairs(WhitelistedPlayers) do
+        if enabled then
+            whitelistData[tostring(userId)] = true
+        end
+    end
+
+    local payload = {
+        settings = Settings,
+        whitelist = whitelistData
+    }
+
+    local success = pcall(function()
+        writefile(ConfigFileName, HttpService:JSONEncode(payload))
+    end)
+    return success
+end
+
+local function loadConfig()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return false
+    end
+
+    local success, payload = pcall(function()
+        if not isfile(ConfigFileName) then
+            return nil
+        end
+        return HttpService:JSONDecode(readfile(ConfigFileName))
+    end)
+
+    if not success or type(payload) ~= "table" then
+        return false
+    end
+
+    if type(payload.settings) == "table" then
+        for key, defaultValue in pairs(defaults) do
+            local value = payload.settings[key]
+            if value ~= nil and type(value) == type(defaultValue) then
+                Settings[key] = value
+            end
+        end
+    end
+
+    if type(payload.whitelist) == "table" then
+        for userId, enabled in pairs(payload.whitelist) do
+            local numericId = tonumber(userId)
+            if numericId and enabled == true then
+                WhitelistedPlayers[numericId] = true
+            end
+        end
+    end
+
+    Settings.AimRadius = math.clamp(Settings.AimRadius, 50, 500)
+    Settings.Smoothness = math.clamp(Settings.Smoothness, 0.05, 1)
+    Settings.VerticalOffset = math.clamp(Settings.VerticalOffset, -30, 30)
+    Settings.GUIWidth = math.clamp(Settings.GUIWidth, 320, 600)
+    Settings.GUIHeight = math.clamp(Settings.GUIHeight, 290, 560)
+
+    local function validKeybind(value)
+        return value == "None" or (type(value) == "string" and keyCodeFromName(value) ~= nil)
+    end
+
+    if not validKeybind(Settings.AimKey) then Settings.AimKey = defaults.AimKey end
+    if not validKeybind(Settings.WhitelistKey) then Settings.WhitelistKey = defaults.WhitelistKey end
+    if not validKeybind(Settings.ClearWhitelistKey) then Settings.ClearWhitelistKey = defaults.ClearWhitelistKey end
+    if not validKeybind(Settings.MenuKey) then Settings.MenuKey = defaults.MenuKey end
+    if not validKeybind(Settings.UnloadKey) then Settings.UnloadKey = defaults.UnloadKey end
+
+    if Settings.TargetPart ~= "Head" and Settings.TargetPart ~= "UpperTorso" and Settings.TargetPart ~= "HumanoidRootPart" then
+        Settings.TargetPart = defaults.TargetPart
+    end
+
+    return true
+end
+
+loadConfig()
+
+local function getCamera()
+    return workspace.CurrentCamera
+end
+
+local function getTargetPart(character)
+    if not character then
+        return nil
+    end
+
+    return character:FindFirstChild(Settings.TargetPart)
+        or character:FindFirstChild("Head")
+        or character:FindFirstChild("HumanoidRootPart")
+end
+
+local function isSameTeam(player)
+    if not Settings.TeamCheck or not player.Team or not LocalPlayer.Team then
+        return false
+    end
+
+    if player.Team.Name == "Neutral" or LocalPlayer.Team.Name == "Neutral" then
+        return false
+    end
+
+    return player.Team == LocalPlayer.Team
+end
+
+local function isIgnoredTeam(player)
+    if not player.Team or type(Settings.IgnoredTeams) ~= "string" or Settings.IgnoredTeams == "" then
+        return false
+    end
+
+    local teamName = string.lower(player.Team.Name)
+    for team in string.gmatch(Settings.IgnoredTeams, "[^,]+") do
+        local name = string.match(team, "^%s*(.-)%s*$")
+        if name and string.lower(name) == teamName then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function isVisible(targetPart)
+    if not Settings.WallCheck then
+        return true
+    end
+
+    local camera = getCamera()
+    if not camera or not targetPart then
+        return false
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character}
+    params.IgnoreWater = true
+
+    local origin = camera.CFrame.Position
+    local result = workspace:Raycast(origin, targetPart.Position - origin, params)
+    return not result or result.Instance:IsDescendantOf(targetPart.Parent)
+end
+
+local function getAimScreenPosition()
+    local camera = getCamera()
+    if UserInputService.TouchEnabled and camera then
+        return camera.ViewportSize / 2
+    end
+    return UserInputService:GetMouseLocation()
+end
+
+local function getPlayerUnderMouse()
+    local camera = getCamera()
+    if not camera then
+        return nil
+    end
+
+    local mouseLocation = getAimScreenPosition()
+    local closestPlayer = nil
+    local closestDistance = 100
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local head = player.Character:FindFirstChild("Head")
+            local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+            if head and humanoid and humanoid.Health > 0 then
+                local screenPoint, onScreen = camera:WorldToViewportPoint(head.Position)
+                if onScreen then
+                    local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - mouseLocation).Magnitude
+                    if distance < closestDistance then
+                        closestDistance = distance
+                        closestPlayer = player
+                    end
+                end
+            end
+        end
+    end
+
+    return closestPlayer
+end
+
+local function getClosestPlayer()
+    local camera = getCamera()
+    if not camera then
+        return nil
+    end
+
+    local mouseLocation = getAimScreenPosition()
+    local candidates = {}
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and not WhitelistedPlayers[player.UserId] and not isSameTeam(player) and not isIgnoredTeam(player) then
+            local character = player.Character
+            if character then
+                local humanoid = character:FindFirstChildOfClass("Humanoid")
+                local targetPart = getTargetPart(character)
+                local hasForceField = character:FindFirstChildOfClass("ForceField") ~= nil
+
+                if humanoid and humanoid.Health > 0 and targetPart and (not Settings.SkipForceField or not hasForceField) then
+                    local screenPoint, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+                    if onScreen then
+                        local distance = (Vector2.new(screenPoint.X, screenPoint.Y + Settings.VerticalOffset) - mouseLocation).Magnitude
+                        if distance < Settings.AimRadius then
+                            table.insert(candidates, {
+                                player = player,
+                                part = targetPart,
+                                distance = distance
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        return a.distance < b.distance
+    end)
+
+    for _, candidate in ipairs(candidates) do
+        if isVisible(candidate.part) then
+            return candidate.player
+        end
+    end
+
+    return nil
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AimbotInterface"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = CoreGui
+
+local FOVCircle = Instance.new("Frame")
+FOVCircle.Name = "FOVCircle"
+FOVCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FOVCircle.BackgroundColor3 = RedColor
+FOVCircle.BackgroundTransparency = 0.88
+FOVCircle.BorderSizePixel = 0
+FOVCircle.Visible = Settings.DrawFOV
+FOVCircle.ZIndex = 1
+FOVCircle.Parent = ScreenGui
+
+local FOVCorner = Instance.new("UICorner")
+FOVCorner.CornerRadius = UDim.new(1, 0)
+FOVCorner.Parent = FOVCircle
+
+local FOVStroke = Instance.new("UIStroke")
+FOVStroke.Thickness = 2
+FOVStroke.Color = RedColor
+FOVStroke.Transparency = 0.15
+FOVStroke.Parent = FOVCircle
+
+local function styleText(object, size, color, font)
+    object.Font = font or Enum.Font.Gotham
+    object.TextSize = size
+    object.TextColor3 = color or TextColor
+end
+
+local function addCorner(object, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius or 8)
+    corner.Parent = object
+    return corner
+end
+
+local function makeText(parent, text, size, color, height)
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.new(1, -8, 0, height or 24)
+    label.Text = text
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextYAlignment = Enum.TextYAlignment.Center
+    styleText(label, size or 12, color or TextColor)
+    label.Parent = parent
+    return label
+end
+
+local function makeButton(parent, text, width)
+    local button = Instance.new("TextButton")
+    button.AutoButtonColor = false
+    button.BackgroundColor3 = RowColor
+    button.BorderSizePixel = 0
+    button.Size = UDim2.new(0, width or 112, 0, 29)
+    button.Text = text
+    styleText(button, 11, TextColor, Enum.Font.GothamMedium)
+    addCorner(button, 7)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(65, 72, 88)
+    stroke.Transparency = 0.6
+    stroke.Parent = button
+
+    button.MouseEnter:Connect(function()
+        TweenService:Create(button, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(48, 54, 68)}):Play()
+    end)
+    button.MouseLeave:Connect(function()
+        TweenService:Create(button, TweenInfo.new(0.12), {BackgroundColor3 = RowColor}):Play()
+    end)
+
+    button.Parent = parent
+    return button
+end
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainWindow"
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.new(0.5, 0, 0.54, 0)
+MainFrame.Size = UDim2.fromOffset(Settings.GUIWidth, Settings.GUIHeight)
+MainFrame.BackgroundColor3 = PanelColor
+MainFrame.BackgroundTransparency = 0.04
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = false
+MainFrame.ZIndex = 5
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+addCorner(MainFrame, 11)
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(75, 84, 105)
+MainStroke.Transparency = 0.35
+MainStroke.Thickness = 1
+MainStroke.Parent = MainFrame
+
+local TopBar = Instance.new("Frame")
+TopBar.BackgroundTransparency = 1
+TopBar.Size = UDim2.new(1, -20, 0, 37)
+TopBar.Position = UDim2.fromOffset(10, 4)
+TopBar.ZIndex = 6
+TopBar.Active = true
+TopBar.Parent = MainFrame
+
+local Title = makeText(TopBar, "Aimbot", 14, TextColor, 30)
+Title.Size = UDim2.new(0, 0, 1, 0)
+Title.AutomaticSize = Enum.AutomaticSize.X
+Title.Font = Enum.Font.GothamBold
+
+local VersionLabel = makeText(TopBar, "v" .. Version, 10, MutedColor, 30)
+VersionLabel.Size = UDim2.fromOffset(44, 28)
+VersionLabel.TextTransparency = 0.35
+
+local function positionVersionLabel()
+    VersionLabel.Position = UDim2.fromOffset(Title.TextBounds.X + 7, 1)
+end
+
+positionVersionLabel()
+addConnection(Title:GetPropertyChangedSignal("TextBounds"):Connect(positionVersionLabel))
+
+local CloseButton = makeButton(TopBar, "×", 28)
+CloseButton.Size = UDim2.fromOffset(28, 27)
+CloseButton.Position = UDim2.new(1, -28, 0, 2)
+CloseButton.BackgroundColor3 = Color3.fromRGB(53, 43, 48)
+CloseButton.TextSize = 17
+
+local TabBar = Instance.new("Frame")
+TabBar.BackgroundTransparency = 1
+TabBar.Position = UDim2.fromOffset(10, 43)
+TabBar.Size = UDim2.new(1, -20, 0, 31)
+TabBar.ZIndex = 6
+TabBar.Parent = MainFrame
+
+local TabLayout = Instance.new("UIListLayout")
+TabLayout.FillDirection = Enum.FillDirection.Horizontal
+TabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+TabLayout.Padding = UDim.new(0, 6)
+TabLayout.Parent = TabBar
+
+local PageContainer = Instance.new("Frame")
+PageContainer.BackgroundTransparency = 1
+PageContainer.Position = UDim2.fromOffset(10, 81)
+PageContainer.Size = UDim2.new(1, -20, 1, -91)
+PageContainer.ZIndex = 6
+PageContainer.Parent = MainFrame
+
+local Pages = {}
+local TabButtons = {}
+
+local function createPage(name)
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name .. "Page"
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.Size = UDim2.fromScale(1, 1)
+    page.CanvasSize = UDim2.new()
+    page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Color3.fromRGB(100, 110, 132)
+    page.Visible = false
+    page.ZIndex = 6
+    page.Parent = PageContainer
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 7)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+
+    local padding = Instance.new("UIPadding")
+    padding.PaddingRight = UDim.new(0, 5)
+    padding.PaddingBottom = UDim.new(0, 5)
+    padding.Parent = page
+
+    addConnection(layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 10)
+    end))
+
+    Pages[name] = page
+    return page
+end
+
+local function showPage(name)
+    ActivePage = name
+    for pageName, page in pairs(Pages) do
+        page.Visible = pageName == name
+    end
+
+    for tabName, button in pairs(TabButtons) do
+        button.BackgroundColor3 = tabName == name and Color3.fromRGB(56, 70, 105) or RowColor
+        button.TextColor3 = tabName == name and Color3.fromRGB(205, 218, 255) or MutedColor
+    end
+end
+
+local function createTab(name)
+    local button = makeButton(TabBar, name, 64)
+    button.Size = UDim2.new(0, 64, 1, 0)
+    button.LayoutOrder = #TabButtons + 1
+    button.MouseButton1Click:Connect(function()
+        showPage(name)
+    end)
+    TabButtons[name] = button
+end
+
+createTab("Home")
+createTab("Aim")
+createTab("Players")
+createTab("Settings")
+
+local HomePage = createPage("Home")
+local AimPage = createPage("Aim")
+local PlayersPage = createPage("Players")
+local SettingsPage = createPage("Settings")
+
+local function addInfo(page, text, height)
+    local label = makeText(page, text, 12, MutedColor, height or 30)
+    label.TextWrapped = true
+    return label
+end
+
+local function addOption(page, labelText, initialValue, callback)
+    local row = Instance.new("Frame")
+    row.BackgroundColor3 = RowColor
+    row.BorderSizePixel = 0
+    row.Size = UDim2.new(1, -4, 0, 39)
+    row.ZIndex = 7
+    row.Parent = page
+    addCorner(row, 7)
+
+    local label = makeText(row, labelText, 11, TextColor, 35)
+    label.Position = UDim2.fromOffset(10, 2)
+    label.Size = UDim2.new(1, -139, 1, -4)
+
+    local button = makeButton(row, tostring(initialValue), 116)
+    button.Position = UDim2.new(1, -124, 0, 5)
+    button.Size = UDim2.fromOffset(116, 29)
+    button.ZIndex = 8
+    button.MouseButton1Click:Connect(callback)
+
+    return button
+end
+
+local function addStepper(page, labelText, initialValue, formatter, onChange)
+    local row = Instance.new("Frame")
+    row.BackgroundColor3 = RowColor
+    row.BorderSizePixel = 0
+    row.Size = UDim2.new(1, -4, 0, 39)
+    row.ZIndex = 7
+    row.Parent = page
+    addCorner(row, 7)
+
+    local label = makeText(row, labelText, 11, TextColor, 35)
+    label.Position = UDim2.fromOffset(10, 2)
+    label.Size = UDim2.new(1, -140, 1, -4)
+
+    local minus = makeButton(row, "−", 27)
+    minus.Position = UDim2.new(1, -122, 0, 5)
+    minus.Size = UDim2.fromOffset(27, 29)
+    minus.ZIndex = 8
+    minus.MouseButton1Click:Connect(function()
+        onChange(-1)
+    end)
+
+    local value = Instance.new("TextLabel")
+    value.BackgroundColor3 = Color3.fromRGB(29, 33, 42)
+    value.BorderSizePixel = 0
+    value.Position = UDim2.new(1, -91, 0, 5)
+    value.Size = UDim2.fromOffset(58, 29)
+    value.Text = formatter(initialValue)
+    styleText(value, 10, TextColor, Enum.Font.GothamMedium)
+    value.ZIndex = 8
+    value.Parent = row
+    addCorner(value, 6)
+
+    local plus = makeButton(row, "+", 27)
+    plus.Position = UDim2.new(1, -29, 0, 5)
+    plus.Size = UDim2.fromOffset(27, 29)
+    plus.ZIndex = 8
+    plus.MouseButton1Click:Connect(function()
+        onChange(1)
+    end)
+
+    return value
+end
+
+makeText(HomePage, "Made by qqartix", 13, TextColor, 34).Font = Enum.Font.GothamSemibold
+addInfo(HomePage, "Discord community", 22)
+local DiscordButton = addOption(HomePage, "discord.gg/bhSx5vdhTx", "Copy invite", function()
+    if type(setclipboard) == "function" then
+        local success = pcall(function()
+            setclipboard("https://discord.gg/bhSx5vdhTx")
+        end)
+        notify(success and "Discord invite copied." or "Couldn't copy the invite.")
+    else
+        notify("Invite: https://discord.gg/bhSx5vdhTx", 6)
+    end
+end)
+DiscordButton.Text = "Copy invite"
+
+local HomeUnloadButton = addOption(HomePage, "Unload script", "Unload", function()
+    if unload then
+        unload()
+    end
+end)
+HomeUnloadButton.Text = "Unload"
+
+local PlayerSearch = Instance.new("TextBox")
+PlayerSearch.Name = "PlayerSearch"
+PlayerSearch.ClearTextOnFocus = false
+PlayerSearch.BackgroundColor3 = RowColor
+PlayerSearch.BorderSizePixel = 0
+PlayerSearch.Size = UDim2.new(1, -4, 0, 32)
+PlayerSearch.PlaceholderText = "Search players..."
+PlayerSearch.PlaceholderColor3 = MutedColor
+PlayerSearch.Text = ""
+PlayerSearch.TextXAlignment = Enum.TextXAlignment.Left
+PlayerSearch.Font = Enum.Font.Gotham
+PlayerSearch.TextSize = 11
+PlayerSearch.TextColor3 = TextColor
+PlayerSearch.ZIndex = 7
+PlayerSearch.LayoutOrder = 1
+PlayerSearch.Parent = PlayersPage
+addCorner(PlayerSearch, 7)
+local PlayerSearchPadding = Instance.new("UIPadding")
+PlayerSearchPadding.PaddingLeft = UDim.new(0, 10)
+PlayerSearchPadding.PaddingRight = UDim.new(0, 8)
+PlayerSearchPadding.Parent = PlayerSearch
+PlayerSearchBox = PlayerSearch
+
+local ClearWhitelistButton = addOption(PlayersPage, "Clear all whitelisted players", "Clear all", function() end)
+ClearWhitelistButton.Parent.LayoutOrder = 2
+ClearWhitelistButton.Size = UDim2.fromOffset(116, 29)
+
+local clearWhitelistConfirming = false
+local clearWhitelistConfirmToken = 0
+
+local function clearAllWhitelistedPlayers()
+    table.clear(WhitelistedPlayers)
+    saveConfig()
+    if refreshWhitelistESP then
+        refreshWhitelistESP()
+    end
+    if refreshPlayerList then
+        refreshPlayerList()
+    end
+    notify("Whitelist cleared.")
+end
+
+ClearWhitelistButton.MouseButton1Click:Connect(function()
+    if not clearWhitelistConfirming then
+        clearWhitelistConfirming = true
+        clearWhitelistConfirmToken += 1
+        local token = clearWhitelistConfirmToken
+        ClearWhitelistButton.Text = "Confirm?"
+        notify("Tap Clear all again to confirm.")
+        task.delay(3, function()
+            if clearWhitelistConfirming and clearWhitelistConfirmToken == token then
+                clearWhitelistConfirming = false
+                if ClearWhitelistButton and ClearWhitelistButton.Parent then
+                    ClearWhitelistButton.Text = "Clear all"
+                end
+            end
+        end)
+        return
+    end
+
+    clearWhitelistConfirming = false
+    clearWhitelistConfirmToken += 1
+    ClearWhitelistButton.Text = "Clear all"
+    clearAllWhitelistedPlayers()
+end)
+
+local AimEnabledButton
+local FOVButton
+local SmoothnessButton
+local OffsetButton
+local TeamButton
+local WallButton
+local ForceFieldButton
+local FOVVisibleButton
+local ESPButton
+local NamesButton
+local TargetPartButton
+
+local function updateFOV()
+    FOVCircle.Size = UDim2.fromOffset(Settings.AimRadius * 2, Settings.AimRadius * 2)
+    FOVCircle.Visible = Settings.DrawFOV
+    FOVCircle.BackgroundColor3 = Settings.AimEnabled and GreenColor or RedColor
+    FOVStroke.Color = Settings.AimEnabled and GreenColor or RedColor
+end
+
+local function refreshAimPage()
+    if AimEnabledButton then AimEnabledButton.Text = Settings.AimEnabled and "ON" or "OFF" end
+    if FOVButton then FOVButton.Text = tostring(Settings.AimRadius) end
+    if SmoothnessButton then SmoothnessButton.Text = string.format("%.2f", Settings.Smoothness) end
+    if OffsetButton then OffsetButton.Text = string.format("%.1f", Settings.VerticalOffset) end
+    if TeamButton then TeamButton.Text = Settings.TeamCheck and "ON" or "OFF" end
+    if WallButton then WallButton.Text = Settings.WallCheck and "ON" or "OFF" end
+    if ForceFieldButton then ForceFieldButton.Text = Settings.SkipForceField and "ON" or "OFF" end
+    if FOVVisibleButton then FOVVisibleButton.Text = Settings.DrawFOV and "ON" or "OFF" end
+    if ESPButton then ESPButton.Text = Settings.ESPEnabled and "ON" or "OFF" end
+    if NamesButton then NamesButton.Text = Settings.ShowNames and "ON" or "OFF" end
+    if TargetPartButton then TargetPartButton.Text = Settings.TargetPart end
+    if MobileAimButton then MobileAimButton.Text = Settings.AimEnabled and "AIM ON" or "AIM OFF" end
+    updateFOV()
+end
+
+refreshPlayerList = function()
+    for _, row in ipairs(PlayerRows) do
+        if row and row.Parent then
+            row:Destroy()
+        end
+    end
+    table.clear(PlayerRows)
+
+    local query = string.lower(PlayerSearchBox and PlayerSearchBox.Text or "")
+    local order = 3
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local display = player.DisplayName .. "  @" .. player.Name
+            local matches = query == ""
+                or string.find(string.lower(player.Name), query, 1, true)
+                or string.find(string.lower(player.DisplayName), query, 1, true)
+
+            if matches then
+                local row = Instance.new("Frame")
+                row.Name = "Player_" .. tostring(player.UserId)
+                row.BackgroundColor3 = RowColor
+                row.BorderSizePixel = 0
+                row.Size = UDim2.new(1, -4, 0, 39)
+                row.LayoutOrder = order
+                row.ZIndex = 7
+                row.Parent = PlayersPage
+                addCorner(row, 7)
+
+                local nameLabel = makeText(row, display, 10, TextColor, 35)
+                nameLabel.Position = UDim2.fromOffset(9, 2)
+                nameLabel.Size = UDim2.new(1, -112, 1, -4)
+                nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+                local whitelistButton = makeButton(row, WhitelistedPlayers[player.UserId] and "WHITELISTED" or "WHITELIST", 94)
+                whitelistButton.Position = UDim2.new(1, -101, 0, 5)
+                whitelistButton.Size = UDim2.fromOffset(94, 29)
+                whitelistButton.ZIndex = 8
+                whitelistButton.BackgroundColor3 = WhitelistedPlayers[player.UserId]
+                    and Color3.fromRGB(47, 91, 72) or Color3.fromRGB(49, 56, 70)
+                whitelistButton.MouseButton1Click:Connect(function()
+                    if WhitelistedPlayers[player.UserId] then
+                        WhitelistedPlayers[player.UserId] = nil
+                    else
+                        WhitelistedPlayers[player.UserId] = true
+                    end
+                    saveConfig()
+                    refreshWhitelistESP()
+                    refreshPlayerList()
+                end)
+
+                table.insert(PlayerRows, row)
+                order += 1
+            end
+        end
+    end
+
+    if order == 3 then
+        local empty = addInfo(PlayersPage, query == "" and "No other players are in this server." or "No players match your search.", 32)
+        empty.LayoutOrder = 3
+        table.insert(PlayerRows, empty)
+    end
+end
+
+addConnection(PlayerSearch:GetPropertyChangedSignal("Text"):Connect(function()
+    refreshPlayerList()
+end))
+
+AimEnabledButton = addOption(AimPage, "Aimbot", "OFF", function()
+    Settings.AimEnabled = not Settings.AimEnabled
+    refreshAimPage()
+    saveConfig()
+    notify("Aimbot: " .. (Settings.AimEnabled and "ON" or "OFF"))
+end)
+
+FOVButton = addStepper(AimPage, "FOV radius", Settings.AimRadius, function(value)
+    return tostring(value)
+end, function(direction)
+    Settings.AimRadius = math.clamp(Settings.AimRadius + direction * 25, 50, 500)
+    refreshAimPage()
+    saveConfig()
+end)
+
+SmoothnessButton = addStepper(AimPage, "Smoothness", Settings.Smoothness, function(value)
+    return string.format("%.2f", value)
+end, function(direction)
+    Settings.Smoothness = math.clamp(Settings.Smoothness + direction * 0.05, 0.05, 1)
+    refreshAimPage()
+    saveConfig()
+end)
+
+OffsetButton = addStepper(AimPage, "Vertical offset", Settings.VerticalOffset, function(value)
+    return string.format("%.1f", value)
+end, function(direction)
+    Settings.VerticalOffset = math.clamp(Settings.VerticalOffset + direction, -30, 30)
+    refreshAimPage()
+    saveConfig()
+end)
+
+TeamButton = addOption(AimPage, "Team check", "", function()
+    Settings.TeamCheck = not Settings.TeamCheck
+    refreshAimPage()
+    saveConfig()
+end)
+
+WallButton = addOption(AimPage, "Visibility check", "", function()
+    Settings.WallCheck = not Settings.WallCheck
+    refreshAimPage()
+    saveConfig()
+end)
+
+ForceFieldButton = addOption(AimPage, "Skip ForceField", "", function()
+    Settings.SkipForceField = not Settings.SkipForceField
+    refreshAimPage()
+    saveConfig()
+end)
+
+FOVVisibleButton = addOption(AimPage, "Show FOV circle", "", function()
+    Settings.DrawFOV = not Settings.DrawFOV
+    refreshAimPage()
+    saveConfig()
+end)
+
+TargetPartButton = addOption(AimPage, "Target part", "", function()
+    local choices = {"Head", "UpperTorso", "HumanoidRootPart"}
+    local current = table.find(choices, Settings.TargetPart) or 1
+    Settings.TargetPart = choices[current % #choices + 1]
+    refreshAimPage()
+    saveConfig()
+end)
+
+ESPButton = addOption(AimPage, "ESP highlights", "", function()
+    Settings.ESPEnabled = not Settings.ESPEnabled
+    refreshAimPage()
+    if refreshESP then refreshESP() end
+    saveConfig()
+end)
+
+NamesButton = addOption(AimPage, "ESP usernames", "", function()
+    Settings.ShowNames = not Settings.ShowNames
+    refreshAimPage()
+    if refreshESP then refreshESP() end
+    saveConfig()
+end)
+
+local function refreshKeybindButtons()
+    for settingName, button in pairs(KeybindButtons) do
+        button.Text = Settings[settingName]
+    end
+    if MobileMenuButton then
+        MobileMenuButton.Visible = UserInputService.TouchEnabled or Settings.MenuKey == "None"
+    end
+end
+
+local function startKeyCapture(settingName)
+    CapturingKey = settingName
+    local button = KeybindButtons[settingName]
+    if button then
+        button.Text = "Press a key..."
+    end
+end
+
+addInfo(SettingsPage, "Keybinds: select a row, then press a key. Press Backspace to set it to None. Press Escape to cancel.", 42)
+
+local function addKeybind(label, settingName)
+    local button = addOption(SettingsPage, label, Settings[settingName], function()
+        startKeyCapture(settingName)
+    end)
+    KeybindButtons[settingName] = button
+end
+
+addKeybind("Toggle aimbot", "AimKey")
+addKeybind("Toggle menu", "MenuKey")
+addKeybind("Whitelist target", "WhitelistKey")
+addKeybind("Clear whitelist", "ClearWhitelistKey")
+addKeybind("Unload script", "UnloadKey")
+
+local GUIWidthButton
+local GUIHeightButton
+
+local TeamNamesRow = Instance.new("Frame")
+TeamNamesRow.BackgroundColor3 = RowColor
+TeamNamesRow.BorderSizePixel = 0
+TeamNamesRow.Size = UDim2.new(1, -4, 0, 43)
+TeamNamesRow.ZIndex = 7
+TeamNamesRow.Parent = SettingsPage
+addCorner(TeamNamesRow, 7)
+
+local TeamNamesLabel = makeText(TeamNamesRow, "Ignored team names", 11, TextColor, 35)
+TeamNamesLabel.Position = UDim2.fromOffset(10, 3)
+TeamNamesLabel.Size = UDim2.new(0, 125, 1, -6)
+
+local TeamNamesBox = Instance.new("TextBox")
+TeamNamesBox.ClearTextOnFocus = false
+TeamNamesBox.BackgroundColor3 = Color3.fromRGB(29, 33, 42)
+TeamNamesBox.BorderSizePixel = 0
+TeamNamesBox.Position = UDim2.new(0, 139, 0, 7)
+TeamNamesBox.Size = UDim2.new(1, -149, 0, 29)
+TeamNamesBox.Text = Settings.IgnoredTeams
+TeamNamesBox.PlaceholderText = "Inmates, Criminals"
+TeamNamesBox.PlaceholderColor3 = MutedColor
+TeamNamesBox.TextXAlignment = Enum.TextXAlignment.Left
+styleText(TeamNamesBox, 10, TextColor)
+TeamNamesBox.ZIndex = 8
+TeamNamesBox.Parent = TeamNamesRow
+addCorner(TeamNamesBox, 6)
+addConnection(TeamNamesBox.FocusLost:Connect(function()
+    Settings.IgnoredTeams = TeamNamesBox.Text
+    saveConfig()
+    notify("Ignored team names updated.")
+end))
+
+GUIWidthButton = addStepper(SettingsPage, "GUI width", Settings.GUIWidth, function(value)
+    return tostring(value)
+end, function(direction)
+    Settings.GUIWidth = math.clamp(Settings.GUIWidth + direction * 20, 320, 600)
+    MainFrame.Size = UDim2.fromOffset(Settings.GUIWidth, Settings.GUIHeight)
+    if GUIWidthButton then GUIWidthButton.Text = tostring(Settings.GUIWidth) end
+    saveConfig()
+end)
+
+GUIHeightButton = addStepper(SettingsPage, "GUI height", Settings.GUIHeight, function(value)
+    return tostring(value)
+end, function(direction)
+    Settings.GUIHeight = math.clamp(Settings.GUIHeight + direction * 20, 290, 560)
+    MainFrame.Size = UDim2.fromOffset(Settings.GUIWidth, Settings.GUIHeight)
+    if GUIHeightButton then GUIHeightButton.Text = tostring(Settings.GUIHeight) end
+    saveConfig()
+end)
+
+local ResetGUIPositionButton = addOption(SettingsPage, "GUI position", "Center GUI", function()
+    MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+    TweenService:Create(
+        MainFrame,
+        TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+        {Position = UDim2.fromScale(0.5, 0.5)}
+    ):Play()
+    notify("GUI moved to the center.")
+end)
+ResetGUIPositionButton.Text = "Center GUI"
+
+MobileAimVisibleButton = addOption(SettingsPage, "Mobile aimbot button", Settings.ShowMobileAimButton and "ON" or "OFF", function()
+    Settings.ShowMobileAimButton = not Settings.ShowMobileAimButton
+    if MobileAimButton then
+        MobileAimButton.Visible = UserInputService.TouchEnabled and Settings.ShowMobileAimButton
+    end
+    MobileAimVisibleButton.Text = Settings.ShowMobileAimButton and "ON" or "OFF"
+    saveConfig()
+end)
+
+local SaveButton = addOption(SettingsPage, "Configuration", "Save now", function()
+    notify(saveConfig() and "Settings saved to " .. ConfigFileName or "File saving isn't available in this executor.")
+end)
+SaveButton.Text = "Save now"
+
+local ResetButton = addOption(SettingsPage, "Reset settings", "Reset", function()
+    for key, value in pairs(defaults) do
+        Settings[key] = value
+    end
+    WhitelistedPlayers = {}
+    refreshKeybindButtons()
+    TeamNamesBox.Text = Settings.IgnoredTeams
+    refreshAimPage()
+    MainFrame.Size = UDim2.fromOffset(Settings.GUIWidth, Settings.GUIHeight)
+    if GUIWidthButton then GUIWidthButton.Text = tostring(Settings.GUIWidth) end
+    if GUIHeightButton then GUIHeightButton.Text = tostring(Settings.GUIHeight) end
+    if MobileAimButton then
+        MobileAimButton.Visible = UserInputService.TouchEnabled and Settings.ShowMobileAimButton
+    end
+    if MobileAimVisibleButton then
+        MobileAimVisibleButton.Text = Settings.ShowMobileAimButton and "ON" or "OFF"
+    end
+    if refreshESP then refreshESP() end
+    if refreshPlayerList then refreshPlayerList() end
+    saveConfig()
+    notify("Settings reset to defaults.")
+end)
+ResetButton.Text = "Reset"
+
+refreshKeybindButtons()
+refreshAimPage()
+showPage("Home")
+MainFrame.Size = UDim2.fromOffset(Settings.GUIWidth, Settings.GUIHeight)
+
+local function setMenuOpen(open)
+    if MenuOpen == open then
+        return
+    end
+
+    MenuOpen = open
+    if open then
+        local targetPosition = MainFrame.Position
+        MainFrame.Visible = true
+        MainFrame.Position = targetPosition + UDim2.fromOffset(0, 10)
+        MainFrame.BackgroundTransparency = 0.2
+        TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            Position = targetPosition,
+            BackgroundTransparency = 0.04
+        }):Play()
+    else
+        local tween = TweenService:Create(MainFrame, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            BackgroundTransparency = 0.2
+        })
+        tween:Play()
+        tween.Completed:Connect(function()
+            if not MenuOpen and MainFrame then
+                MainFrame.Visible = false
+            end
+        end)
+    end
+end
+
+local draggingWindow = false
+local windowDragInput
+local windowDragStart
+local windowStartPosition
+
+addConnection(TopBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingWindow = true
+        windowDragStart = input.Position
+        windowStartPosition = MainFrame.Position
+    end
+end))
+
+addConnection(TopBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        windowDragInput = input
+    end
+end))
+
+addConnection(UserInputService.InputChanged:Connect(function(input)
+    if draggingWindow and windowDragInput and input == windowDragInput and windowDragStart and windowStartPosition then
+        local delta = input.Position - windowDragStart
+        MainFrame.Position = UDim2.new(
+            windowStartPosition.X.Scale,
+            windowStartPosition.X.Offset + delta.X,
+            windowStartPosition.Y.Scale,
+            windowStartPosition.Y.Offset + delta.Y
+        )
+    end
+end))
+
+addConnection(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingWindow = false
+        windowDragInput = nil
+    end
+end))
+
+local function makeFloatingButton(text, position, callback)
+    local button = Instance.new("TextButton")
+    button.Name = text:gsub("%s+", "") .. "MobileButton"
+    button.AutoButtonColor = false
+    button.BackgroundColor3 = Color3.fromRGB(35, 42, 58)
+    button.BackgroundTransparency = 0.06
+    button.BorderSizePixel = 0
+    button.Size = UDim2.fromOffset(66, 42)
+    button.Position = position
+    button.Text = text
+    button.TextColor3 = TextColor
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 10
+    button.Visible = UserInputService.TouchEnabled
+    button.Active = true
+    button.ZIndex = 20
+    button.Parent = ScreenGui
+    addCorner(button, 9)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = AccentColor
+    stroke.Transparency = 0.25
+    stroke.Parent = button
+
+    local pressedInput
+    local dragInput
+    local dragOrigin
+    local originPosition
+    local moved = false
+
+    addConnection(button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            pressedInput = input
+            dragOrigin = input.Position
+            originPosition = button.Position
+            moved = false
+        end
+    end))
+
+    addConnection(button.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end))
+
+    addConnection(UserInputService.InputChanged:Connect(function(input)
+        if pressedInput and dragInput and input == dragInput and dragOrigin and originPosition then
+            local delta = input.Position - dragOrigin
+            if math.abs(delta.X) > 5 or math.abs(delta.Y) > 5 then
+                moved = true
+            end
+            local camera = workspace.CurrentCamera
+            local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
+            local newX = math.clamp(originPosition.X.Scale * viewport.X + originPosition.X.Offset + delta.X, 0, viewport.X - button.AbsoluteSize.X)
+            local newY = math.clamp(originPosition.Y.Scale * viewport.Y + originPosition.Y.Offset + delta.Y, 0, viewport.Y - button.AbsoluteSize.Y)
+            button.Position = UDim2.fromOffset(newX, newY)
+        end
+    end))
+
+    addConnection(UserInputService.InputEnded:Connect(function(input)
+        local isRelease = pressedInput and (
+            (pressedInput.UserInputType == Enum.UserInputType.Touch and input == pressedInput)
+            or (pressedInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)
+        )
+        if isRelease then
+            if not moved then
+                callback()
+            end
+            pressedInput = nil
+            dragInput = nil
+            dragOrigin = nil
+            originPosition = nil
+        end
+    end))
+
+    return button
+end
+
+MobileMenuButton = makeFloatingButton("MENU", UDim2.new(1, -82, 1, -190), function()
+    setMenuOpen(not MenuOpen)
+end)
+
+MobileAimButton = makeFloatingButton(Settings.AimEnabled and "AIM ON" or "AIM OFF", UDim2.new(1, -82, 1, -138), function()
+    Settings.AimEnabled = not Settings.AimEnabled
+    refreshAimPage()
+    saveConfig()
+    notify("Aimbot: " .. (Settings.AimEnabled and "ON" or "OFF"))
+end)
+MobileAimButton.Visible = UserInputService.TouchEnabled and Settings.ShowMobileAimButton
+MobileMenuButton.Visible = UserInputService.TouchEnabled or Settings.MenuKey == "None"
+
+CloseButton.MouseButton1Click:Connect(function()
+    setMenuOpen(false)
+end)
+
+local function updateESP(player)
+    if player == LocalPlayer or not Settings.ESPEnabled or Unloaded then
+        return
+    end
+
+    local character = player.Character
+    if not character or not character:IsDescendantOf(workspace) then
+        return
+    end
+
+    local head = character:FindFirstChild("Head")
+    if not head then
+        return
+    end
+
+    if ESPObjects[player] then
+        for _, object in ipairs(ESPObjects[player]) do
+            if object and object.Parent then object:Destroy() end
+        end
+    end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "PlayerHighlight"
+    highlight.Adornee = character
+    highlight.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or RedColor
+    highlight.OutlineColor = Color3.new(0, 0, 0)
+    highlight.FillTransparency = 0.55
+    highlight.OutlineTransparency = 0
+    highlight.Parent = character
+
+    local objects = {highlight}
+
+    if Settings.ShowNames then
+        local billboard = Instance.new("BillboardGui")
+        billboard.Name = "PlayerNameTag"
+        billboard.Size = UDim2.fromOffset(130, 22)
+        billboard.StudsOffset = Vector3.new(0, 2.4, 0)
+        billboard.AlwaysOnTop = true
+        billboard.MaxDistance = 300
+        billboard.Adornee = head
+        billboard.Parent = CoreGui
+
+        local nameLabel = Instance.new("TextLabel")
+        nameLabel.BackgroundTransparency = 1
+        nameLabel.Size = UDim2.fromScale(1, 1)
+        nameLabel.Text = player.Name
+        nameLabel.TextColor3 = TextColor
+        nameLabel.TextStrokeTransparency = 0.15
+        nameLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
+        nameLabel.Font = Enum.Font.GothamBold
+        nameLabel.TextSize = 12
+        nameLabel.Parent = billboard
+
+        table.insert(objects, billboard)
+    end
+
+    ESPObjects[player] = objects
+end
+
+local function removeESP(player)
+    if ESPObjects[player] then
+        for _, object in ipairs(ESPObjects[player]) do
+            if object and object.Parent then
+                object:Destroy()
+            end
+        end
+        ESPObjects[player] = nil
+    end
+end
+
+refreshESP = function()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            removeESP(player)
+            if Settings.ESPEnabled and player.Character then
+                updateESP(player)
+            end
+        end
+    end
+end
+
+for _, player in ipairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        addConnection(player.CharacterAdded:Connect(function()
+            task.wait(0.45)
+            if not Unloaded then
+                updateESP(player)
+            end
+        end))
+        if player.Character then
+            task.spawn(updateESP, player)
+        end
+    end
+end
+
+addConnection(Players.PlayerAdded:Connect(function(player)
+    if refreshPlayerList then refreshPlayerList() end
+    if player == LocalPlayer then return end
+    addConnection(player.CharacterAdded:Connect(function()
+        task.wait(0.45)
+        if not Unloaded then
+            updateESP(player)
+        end
+    end))
+end))
+
+addConnection(Players.PlayerRemoving:Connect(function(player)
+    removeESP(player)
+    WhitelistedPlayers[player.UserId] = nil
+    saveConfig()
+    if refreshPlayerList then
+        task.defer(refreshPlayerList)
+    end
+end))
+
+refreshWhitelistESP = function()
+    for player, objects in pairs(ESPObjects) do
+        if player and player.Character then
+            for _, object in ipairs(objects) do
+                if object and object:IsA("Highlight") then
+                    object.FillColor = WhitelistedPlayers[player.UserId] and GreenColor or RedColor
+                end
+            end
+        end
+    end
+end
+
+unload = function()
+    if Unloaded then
+        return
+    end
+
+    Unloaded = true
+    Settings.AimEnabled = false
+    saveConfig()
+    pcall(function()
+        RunService:UnbindFromRenderStep("AimbotAimController_" .. tostring(LocalPlayer.UserId))
+    end)
+
+    for _, connection in ipairs(Connections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+
+    for player in pairs(ESPObjects) do
+        removeESP(player)
+    end
+
+    if ScreenGui then
+        ScreenGui:Destroy()
+    end
+
+    sendNotification("Script unloaded.")
+end
+
+addConnection(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if Unloaded then return end
+
+    if CapturingKey and input.UserInputType == Enum.UserInputType.Keyboard then
+        local settingName = CapturingKey
+        CapturingKey = nil
+
+        if input.KeyCode == Enum.KeyCode.Escape then
+            refreshKeybindButtons()
+            notify("Keybind change cancelled.")
+            return
+        end
+
+        if input.KeyCode == Enum.KeyCode.Backspace then
+            Settings[settingName] = "None"
+            refreshKeybindButtons()
+            saveConfig()
+            notify(settingName .. " keybind cleared.")
+            return
+        end
+
+        if input.KeyCode == Enum.KeyCode.Unknown then
+            refreshKeybindButtons()
+            return
+        end
+
+        for otherName, otherValue in pairs(Settings) do
+            if (otherName == "AimKey" or otherName == "MenuKey" or otherName == "WhitelistKey" or otherName == "ClearWhitelistKey" or otherName == "UnloadKey")
+                and otherName ~= settingName and otherValue ~= "None" and otherValue == input.KeyCode.Name then
+                refreshKeybindButtons()
+                notify("That key is already assigned.")
+                return
+            end
+        end
+
+        Settings[settingName] = input.KeyCode.Name
+        refreshKeybindButtons()
+        saveConfig()
+        notify("Updated " .. settingName .. " to " .. input.KeyCode.Name .. ".")
+        return
+    end
+
+    if UserInputService:GetFocusedTextBox() then
+        return
+    end
+
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then
+        return
+    end
+
+    if input.KeyCode == keyCodeFromName(Settings.MenuKey) then
+        setMenuOpen(not MenuOpen)
+        return
+    end
+
+    if gameProcessed then
+        return
+    end
+
+    if input.KeyCode == keyCodeFromName(Settings.AimKey) then
+        Settings.AimEnabled = not Settings.AimEnabled
+        refreshAimPage()
+        saveConfig()
+        notify("Aimbot: " .. (Settings.AimEnabled and "ON" or "OFF"))
+    elseif input.KeyCode == keyCodeFromName(Settings.WhitelistKey) then
+        local targetPlayer = getPlayerUnderMouse()
+        if targetPlayer then
+            if WhitelistedPlayers[targetPlayer.UserId] then
+                WhitelistedPlayers[targetPlayer.UserId] = nil
+                notify("Removed from whitelist: " .. targetPlayer.Name)
+            else
+                WhitelistedPlayers[targetPlayer.UserId] = true
+                notify("Added to whitelist: " .. targetPlayer.Name)
+            end
+            saveConfig()
+            refreshWhitelistESP()
+            if refreshPlayerList then refreshPlayerList() end
+        end
+    elseif input.KeyCode == keyCodeFromName(Settings.ClearWhitelistKey) then
+        clearAllWhitelistedPlayers()
+    elseif input.KeyCode == keyCodeFromName(Settings.UnloadKey) then
+        unload()
+    end
+end))
+
+local AimRenderStepName = "AimbotAimController_" .. tostring(LocalPlayer.UserId)
+local MouseInputWarningShown = false
+
+RunService:BindToRenderStep(AimRenderStepName, Enum.RenderPriority.Camera.Value + 1, function()
+    if Unloaded then return end
+
+    local camera = getCamera()
+    if not camera then return end
+
+    local mouseLocation = getAimScreenPosition()
+    FOVCircle.Position = UDim2.fromOffset(mouseLocation.X, mouseLocation.Y)
+
+    if not Settings.AimEnabled then
+        return
+    end
+
+    local target = getClosestPlayer()
+    if not target or not target.Character then
+        return
+    end
+
+    local targetPart = getTargetPart(target.Character)
+    if not targetPart then
+        return
+    end
+
+    local screenPoint, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+    if not onScreen then
+        return
+    end
+
+    -- Touch devices have no desktop cursor to move, so retain camera steering there.
+    if UserInputService.TouchEnabled then
+        local current = camera.CFrame
+        local desired = CFrame.lookAt(current.Position, targetPart.Position)
+        camera.CFrame = current:Lerp(desired, math.clamp(Settings.Smoothness, 0.01, 1))
+        return
+    end
+
+    -- Desktop first- and third-person both use relative mouse input.
+    -- Do not rotate CurrentCamera here: the game should receive the mouse delta.
+    local moveMouse = mousemoverel
+    if type(moveMouse) ~= "function" then
+        if not MouseInputWarningShown then
+            MouseInputWarningShown = true
+            notify("This executor does not expose mousemoverel; desktop mouse aiming is unavailable.", 6)
+        end
+        return
+    end
+
+    local dx = (screenPoint.X - mouseLocation.X) * Settings.Smoothness
+    local dy = ((screenPoint.Y + Settings.VerticalOffset) - mouseLocation.Y) * Settings.Smoothness
+    local moved = pcall(moveMouse, math.clamp(dx, -20, 20), math.clamp(dy, -20, 20))
+
+    if not moved and not MouseInputWarningShown then
+        MouseInputWarningShown = true
+        notify("The executor rejected relative mouse movement. Check its mouse input API support.", 6)
+    end
+end)
+
+local keybindMessage = string.format(
+    "Aim: [%s] | Whitelist: [%s] | Clear WL: [%s] | Menu: [%s] | Unload: [%s]",
+    Settings.AimKey,
+    Settings.WhitelistKey,
+    Settings.ClearWhitelistKey,
+    Settings.MenuKey,
+    Settings.UnloadKey
+)
+
+updateFOV()
+if refreshPlayerList then refreshPlayerList() end
+if Settings.ESPEnabled then
+    refreshESP()
+end
+
+if type(writefile) ~= "function" or type(readfile) ~= "function" or type(isfile) ~= "function" then
+    sendNotification("Loaded. File settings aren't supported here. " .. keybindMessage, 8)
+else
+    sendNotification("Loaded. " .. keybindMessage, 8)
+end
